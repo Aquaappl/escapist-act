@@ -1,0 +1,63 @@
+name: Build Escapist
+
+# ビルド専用ランナー。private の Escapist を checkout してビルドし、
+# 未署名 .ipa / .tipa を Artifact に上げる。
+# ビルドロジックは Escapist 側の scripts/build.sh（ここには置かない）。
+
+on:
+  repository_dispatch:
+    types: [escapist-build]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Escapist ref (sha / branch / tag)"
+        required: false
+        default: main
+
+concurrency:
+  group: build-escapist
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 40
+    steps:
+      - name: Resolve source ref
+        id: src
+        run: |
+          REF="${{ github.event.client_payload.ref }}"
+          [ -z "$REF" ] && REF="${{ github.event.inputs.ref }}"
+          [ -z "$REF" ] && REF="main"
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "building Aquaappl/Escapist @ $REF"
+
+      - name: Check source token
+        run: |
+          if [ -z "${{ secrets.ESCAPIST_SRC_TOKEN }}" ]; then
+            echo "::error::secret ESCAPIST_SRC_TOKEN が未設定です。Escapist/docs/build.md を参照。"
+            exit 1
+          fi
+
+      - name: Checkout Escapist (source)
+        uses: actions/checkout@v4
+        with:
+          repository: Aquaappl/Escapist
+          ref: ${{ steps.src.outputs.ref }}
+          token: ${{ secrets.ESCAPIST_SRC_TOKEN }}
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_16.app || true
+
+      - name: Build (.ipa / .tipa)
+        run: bash scripts/build.sh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Escapist-${{ steps.src.outputs.ref }}
+          path: |
+            Escapist.ipa
+            Escapist.tipa
+          if-no-files-found: error
+          retention-days: 14

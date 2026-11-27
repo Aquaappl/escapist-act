@@ -1,8 +1,8 @@
 name: Build Escapist
 
-# ビルド専用ランナー。private の Escapist を checkout してビルドし、
-# 未署名 .ipa / .tipa を Artifact に上げる。
-# ビルドロジックは Escapist 側の scripts/build.sh（ここには置かない）。
+# ビルド専用ランナー（public）。private の Escapist を checkout してビルドし、
+# 成果物は **public には一切出さず**、private の Escapist の Release に置く。
+# （ここで upload-artifact を使うと public リポに成果物が晒され、private の意味が無くなる）
 
 on:
   repository_dispatch:
@@ -30,6 +30,7 @@ jobs:
           [ -z "$REF" ] && REF="${{ github.event.inputs.ref }}"
           [ -z "$REF" ] && REF="main"
           echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "short=${REF:0:12}" >> "$GITHUB_OUTPUT"
           echo "building Aquaappl/Escapist @ $REF"
 
       - name: Check source token
@@ -39,7 +40,7 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout Escapist (source)
+      - name: Checkout Escapist (source, private)
         uses: actions/checkout@v4
         with:
           repository: Aquaappl/Escapist
@@ -52,12 +53,27 @@ jobs:
       - name: Build (.ipa / .tipa)
         run: bash scripts/build.sh
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Escapist-${{ steps.src.outputs.ref }}
-          path: |
-            Escapist.ipa
-            Escapist.tipa
-          if-no-files-found: error
-          retention-days: 14
+      # 成果物は public には出さない。private の Escapist の Release に置く。
+      - name: Publish to private Escapist release
+        env:
+          GH_TOKEN: ${{ secrets.ESCAPIST_SRC_TOKEN }}
+        run: |
+          set -euo pipefail
+          REF="${{ steps.src.outputs.ref }}"
+          TAG="build-${{ steps.src.outputs.short }}"
+          REPO="Aquaappl/Escapist"
+          # --target は実在する commit/branch が要るので、SHA でない場合に備え解決
+          TARGET="$REF"
+          if ! git -C . cat-file -e "${REF}^{commit}" 2>/dev/null; then
+            TARGET="$(git -C . rev-parse HEAD)"
+          fi
+          # 同じ tag の古いリリースがあれば作り直す
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release delete "$TAG" --repo "$REPO" --yes --cleanup-tag || true
+          fi
+          gh release create "$TAG" --repo "$REPO" \
+            --title "Escapist build ${{ steps.src.outputs.short }}" \
+            --notes "Automated unsigned build from \`$REF\` via escapist-act. Not for distribution." \
+            --target "$TARGET" \
+            Escapist.ipa Escapist.tipa
+          echo "released $TAG -> https://github.com/$REPO/releases/tag/$TAG"

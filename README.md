@@ -3,7 +3,8 @@
 [Escapist](https://github.com/Aquaappl/Escapist)（private）の **ビルド専用ランナー**（public）。
 
 Escapist への push で `repository_dispatch` を受け取り、public の macOS ランナーで Escapist を
-checkout してビルドし、未署名 `.ipa` / `.tipa` を Artifact にアップロードする。
+checkout してビルドする。**成果物は public には一切出さず**、private の Escapist の
+**Release**（タグ `build-<短縮ref>`）に未署名 `.ipa` / `.tipa` を添付する。
 ビルドのロジック自体は Escapist 側の `scripts/build.sh` にあり、ここには置かない
 （このリポは実行環境だけを提供する）。
 

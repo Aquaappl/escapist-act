@@ -3,6 +3,7 @@ name: Build Escapist
 # ビルド専用ランナー（public）。private の Escapist を checkout してビルドし、
 # 成果物は **public には一切出さず**、private の Escapist の Release に置く。
 # （ここで upload-artifact を使うと public リポに成果物が晒され、private の意味が無くなる）
+# ビルドのログも同じリリースに付ける。失敗時は build-<sha>-failed の prerelease にする。
 
 on:
   repository_dispatch:
@@ -58,29 +59,75 @@ jobs:
           xcodebuild -version
 
       - name: Build (.ipa / .tipa)
+        id: build
+        continue-on-error: true
         run: bash scripts/build.sh
 
-      # 成果物は public には出さない。private の Escapist の Release に置く。
+      # 成果物もログも public には出さない。private の Escapist の Release に置く。
+      # 成功: build-<sha>（.ipa / .tipa + ログ）
+      # 失敗: build-<sha>-failed（prerelease。ログ + 本文にエラーの要約）
       - name: Publish to private Escapist release
+        if: always()
         env:
           GH_TOKEN: ${{ secrets.ESCAPIST_SRC_TOKEN }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
         run: |
           set -euo pipefail
           REF="${{ steps.src.outputs.ref }}"
-          TAG="build-${{ steps.src.outputs.short }}"
+          SHORT="${{ steps.src.outputs.short }}"
           REPO="Aquaappl/Escapist"
           # --target は実在する commit/branch が要るので、SHA でない場合に備え解決
           TARGET="$REF"
           if ! git -C . cat-file -e "${REF}^{commit}" 2>/dev/null; then
             TARGET="$(git -C . rev-parse HEAD)"
           fi
-          # 同じ tag の古いリリースがあれば作り直す
-          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            gh release delete "$TAG" --repo "$REPO" --yes --cleanup-tag || true
+
+          # ログ: build-log.txt（スクリプトの出力）・errors.txt（エラーの要約）・
+          # xcodebuild-log.zip（生ログ）。build.sh が途中で落ちても在るものだけ付ける。
+          mkdir -p build-logs
+          [ -f build-logs/errors.txt ] || echo "build-logs/errors.txt missing (build.sh did not start?)" > build-logs/errors.txt
+          ASSETS=()
+          [ -f build-logs/build.log ] && cp build-logs/build.log build-log.txt && ASSETS+=(build-log.txt)
+          cp build-logs/errors.txt errors.txt && ASSETS+=(errors.txt)
+          if [ -f build-logs/xcodebuild.log ]; then
+            (cd build-logs && zip -q -9 ../xcodebuild-log.zip xcodebuild.log) && ASSETS+=(xcodebuild-log.zip)
           fi
-          gh release create "$TAG" --repo "$REPO" \
-            --title "Escapist build ${{ steps.src.outputs.short }}" \
-            --notes "Automated unsigned build from \`$REF\` via escapist-act. Not for distribution." \
-            --target "$TARGET" \
-            Escapist.ipa Escapist.tipa
+
+          recreate() {   # 同じ tag の古いリリースがあれば作り直す
+            if gh release view "$1" --repo "$REPO" >/dev/null 2>&1; then
+              gh release delete "$1" --repo "$REPO" --yes --cleanup-tag || true
+            fi
+          }
+
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          if [ "$BUILD_OUTCOME" = "success" ] && [ -f Escapist.ipa ]; then
+            TAG="build-$SHORT"
+            recreate "$TAG"; recreate "$TAG-failed"
+            gh release create "$TAG" --repo "$REPO" \
+              --title "Escapist build $SHORT" \
+              --notes "Automated unsigned build from \`$REF\` via escapist-act. Not for distribution. Run: $RUN_URL" \
+              --target "$TARGET" \
+              Escapist.ipa Escapist.tipa "${ASSETS[@]}"
+          else
+            TAG="build-$SHORT-failed"
+            recreate "$TAG"
+            {
+              echo "**Build FAILED** (\`$REF\`). Run: $RUN_URL"
+              echo
+              echo '```'
+              head -c 60000 errors.txt
+              echo '```'
+            } > notes.md
+            gh release create "$TAG" --repo "$REPO" --prerelease \
+              --title "Escapist build $SHORT — FAILED" \
+              --notes-file notes.md \
+              --target "$TARGET" \
+              "${ASSETS[@]}"
+          fi
           echo "released $TAG -> https://github.com/$REPO/releases/tag/$TAG"
+
+      - name: Fail the job if the build failed
+        if: steps.build.outcome != 'success'
+        run: |
+          echo "::error::build failed — see the build-${{ steps.src.outputs.short }}-failed release in Aquaappl/Escapist"
+          exit 1

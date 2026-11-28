@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 40
     steps:
       - name: Resolve source ref
@@ -47,8 +47,8 @@ jobs:
           ref: ${{ steps.src.outputs.ref }}
           token: ${{ secrets.ESCAPIST_SRC_TOKEN }}
 
-      - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode_16.app || true
+      - name: Show Xcode
+        run: xcodebuild -version
 
       - name: Build (.ipa / .tipa)
         run: bash scripts/build.sh
